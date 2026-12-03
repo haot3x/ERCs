@@ -8,6 +8,7 @@ import {PolicyEnforcedRegistry as RegistryV1} from "../src/peaa/v1/PolicyEnforce
 import {IPolicyEnforcedAccount as IV1} from "../src/peaa/v1/IPolicyEnforcedAccount.sol";
 import {PolicyEnforcedRegistry as RegistryV2} from "../src/peaa/v2/PolicyEnforcedRegistry.sol";
 import {IPolicyEnforcedAccount as IV2} from "../src/peaa/v2/IPolicyEnforcedAccount.sol";
+import {PolicyEnforcedRegistry as RegistryV3} from "../src/peaa/v3/PolicyEnforcedRegistry.sol";
 
 contract PolicyEnforcedRegistryTest is Test {
     PolicyEnforcedRegistry reg;
@@ -455,6 +456,68 @@ contract PolicyEnforcedRegistryTest is Test {
         assertTrue(reg.isStopped(account));
     }
 
+    // ----- Z10: a leaked publisher key cannot exhaust the version -----
+
+    function test_Z10_v3LeakedPublisherLocksTheLastVersion() public {
+        RegistryV3 v3 = new RegistryV3();
+        vm.prank(account);
+        v3.declare(cosigner, publisher, receipt, DELAY, 1);
+        uint64 max = type(uint64).max;
+        vm.prank(publisher); // the leaked key
+        v3.setPending(account, H3, max, _now() + DELAY, "", SCHEMA);
+        vm.warp(_now() + DELAY); // the account misses the window
+        assertEq(v3.policyOf(account).version, max);
+        // No higher version exists, and the same version needs the same hash.
+        vm.prank(account);
+        vm.expectRevert(RegistryV3.StaleVersion.selector);
+        v3.activate(account, H1, max, "", SCHEMA);
+        // Clearing and declaring again leaves the commitment in place.
+        vm.startPrank(account);
+        v3.declare(address(0), address(0), address(0), 0, 0);
+        v3.declare(cosigner2, publisher2, receipt, DELAY, 1);
+        vm.stopPrank();
+        assertEq(v3.policyOf(account).policyHash, H3, "v3: the attacker's policy stays for good");
+    }
+
+    function test_Z10_publisherVersionStepIsCapped() public {
+        uint64 step = reg.MAX_VERSION_STEP();
+        vm.prank(publisher);
+        vm.expectRevert(PolicyEnforcedRegistry.VersionStepTooLarge.selector);
+        reg.setPending(account, H3, type(uint64).max, _now() + DELAY, "", SCHEMA);
+        vm.prank(publisher);
+        vm.expectRevert(PolicyEnforcedRegistry.VersionStepTooLarge.selector);
+        reg.setPending(account, H3, step + 1, _now() + DELAY, "", SCHEMA);
+        _publish(H1, step); // a timestamp-sized jump still fits
+        assertEq(reg.policyOf(account).version, step);
+    }
+
+    function test_Z10_accountReplacesAMissedPublisherPolicyAtOnce() public {
+        uint64 step = reg.MAX_VERSION_STEP();
+        vm.prank(publisher); // the leaked key, as far as it can go
+        reg.setPending(account, H3, step, _now() + DELAY, "", SCHEMA);
+        vm.warp(_now() + DELAY);
+        assertEq(reg.policyOf(account).version, step);
+        vm.prank(account);
+        reg.activate(account, H1, step + 1, "", SCHEMA);
+        assertEq(reg.policyOf(account).policyHash, H1, "the account's activate is the way back");
+    }
+
+    function testFuzz_Z10_accountCanAlwaysActivateAboveThePublisher(uint64 v) public {
+        v = uint64(bound(v, 1, type(uint64).max));
+        uint64 step = reg.MAX_VERSION_STEP();
+        vm.prank(publisher);
+        if (v > step) {
+            vm.expectRevert(PolicyEnforcedRegistry.VersionStepTooLarge.selector);
+            reg.setPending(account, H3, v, _now() + DELAY, "", SCHEMA);
+            return;
+        }
+        reg.setPending(account, H3, v, _now() + DELAY, "", SCHEMA);
+        vm.warp(_now() + DELAY);
+        vm.prank(account);
+        reg.activate(account, H1, v + 1, "", SCHEMA);
+        assertEq(reg.policyOf(account).policyHash, H1);
+    }
+
     function test_accountCannotBeStoppedByTheIncomingPublisherEarly() public {
         vm.prank(account);
         reg.declare(cosigner2, publisher2, receipt, DELAY, 1);
@@ -499,7 +562,7 @@ contract PolicyEnforcedRegistryTest is Test {
 
     function testFuzz_publisherNeverDecidesBeforeMinDelay(uint32 delay, uint64 offset, uint64 v) public {
         delay = uint32(bound(delay, 0, 30 days));
-        v = uint64(bound(v, 1, type(uint64).max));
+        v = uint64(bound(v, 1, reg.MAX_VERSION_STEP()));
         vm.prank(other);
         reg.declare(cosigner, publisher, receipt, delay, 1);
         offset = uint64(bound(offset, 0, uint64(delay) + 10));

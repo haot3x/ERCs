@@ -8,7 +8,7 @@ interface IERC165 {
 }
 
 /**
- * @title PolicyEnforcedRegistry (v3)
+ * @title PolicyEnforcedRegistry (v4)
  * @notice Reference registry for the draft ERC "Policy-Enforced Agent Accounts". Existing accounts
  *         (for example Safes) opt in by calling `declare` themselves; from then on only the publisher
  *         they named can post their policy commitments. Nobody can write another account's data.
@@ -25,6 +25,8 @@ interface IERC165 {
  *  - Stop hold. A stop the account engaged is held: only the account lifts it, never the publisher, so a
  *    leaked publisher key cannot undo the account's own way out. A stop the publisher engaged can be
  *    lifted by either, and the account can take it over (hold it) by engaging it too.
+ *  - Version step. A publisher's change raises the version by at most `MAX_VERSION_STEP`, so a leaked
+ *    publisher key cannot queue the last version and leave the account no higher one to activate.
  */
 contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
     error NotPublisher();
@@ -37,9 +39,14 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
     error NotDue();
     error NoPending();
     error StopHeldByAccount();
+    error VersionStepTooLarge();
 
     /// @notice Upper bound on `minDelay`, so an account can never lock its own signers away.
     uint32 public constant MAX_MIN_DELAY = 30 days;
+
+    /// @notice Upper bound on how far one publisher change raises the version. Room for timestamps as versions;
+    ///         reaching `type(uint64).max` would take 2^32 changes that each waited `minDelay` unnoticed.
+    uint64 public constant MAX_VERSION_STEP = 2 ** 32;
 
     mapping(address account => Signers[]) private _signers;
     mapping(address account => PolicyCommitment) private _active;
@@ -124,6 +131,7 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
     }
 
     /// @notice A change that waits: it decides from `effectiveAt`, at least `minDelay` from now, unless cancelled first.
+    ///         Its version is above the active one by at most `MAX_VERSION_STEP`.
     function setPending(address account, bytes32 policyHash, uint64 version, uint64 effectiveAt, string calldata policyURI, string calldata schemaURI)
         external
         onlyPublisher(account)
@@ -131,7 +139,9 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
         _settle(account);
         Signers memory s = _signersAt(account, uint64(block.timestamp));
         if (effectiveAt <= block.timestamp || effectiveAt < block.timestamp + s.minDelay) revert TooSoon();
-        if (version <= _active[account].version) revert StaleVersion();
+        uint64 cur = _active[account].version;
+        if (version <= cur) revert StaleVersion();
+        if (version - cur > MAX_VERSION_STEP) revert VersionStepTooLarge();
         if (_hasPending[account]) _cancelPending(account, "superseded");
         _pending[account] = PolicyCommitment(policyHash, version, effectiveAt, policyURI, schemaURI);
         _hasPending[account] = true;
