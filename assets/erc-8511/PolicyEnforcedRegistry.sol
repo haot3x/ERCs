@@ -25,8 +25,9 @@ interface IERC165 {
  *  - Stop hold. A stop the account engaged is held: only the account lifts it, never the publisher, so a
  *    leaked publisher key cannot undo the account's own way out. A stop the publisher engaged can be
  *    lifted by either, and the account can take it over (hold it) by engaging it too.
- *  - Version step. A publisher's change raises the version by at most `MAX_VERSION_STEP`, so a leaked
- *    publisher key cannot queue the last version and leave the account no higher one to activate.
+ *  - Version step. Any change, the publisher's or the account's, raises the version by at most
+ *    `MAX_VERSION_STEP`, so neither a leaked publisher key nor a wrong version from the account can reach
+ *    the last version and leave no higher one to activate.
  */
 contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
     error NotPublisher();
@@ -44,8 +45,8 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
     /// @notice Upper bound on `minDelay`, so an account can never lock its own signers away.
     uint32 public constant MAX_MIN_DELAY = 30 days;
 
-    /// @notice Upper bound on how far one publisher change raises the version. Room for timestamps as versions;
-    ///         reaching `type(uint64).max` would take 2^32 changes that each waited `minDelay` unnoticed.
+    /// @notice Upper bound on how far one change, the publisher's or the account's, raises the version. Room for
+    ///         timestamps as versions; reaching `type(uint64).max` would take 2^32 changes.
     uint64 public constant MAX_VERSION_STEP = 2 ** 32;
 
     mapping(address account => Signers[]) private _signers;
@@ -107,7 +108,8 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
 
     /**
      * @notice A policy that decides from now.
-     *  - From the account: any newer version, at once (its owners hold that authority anyway).
+     *  - From the account: any newer version up to `MAX_VERSION_STEP` above the active one, at once (its
+ *    owners hold that authority anyway). That reaches anything the publisher can have queued.
      *  - From the publisher: only confirming a pending change at or after its effectiveAt (it keeps
      *    its effectiveAt). Earlier reverts with `NotDue`; anything else with `NoPending`.
      */
@@ -124,6 +126,7 @@ contract PolicyEnforcedRegistry is IPolicyEnforcedAccount, IERC165 {
         }
         if (version < cur.version || (version == cur.version && policyHash != cur.policyHash)) revert StaleVersion();
         if (version == cur.version && cur.effectiveAt != 0) return; // already in effect
+        if (version - cur.version > MAX_VERSION_STEP) revert VersionStepTooLarge();
         if (_hasPending[account] && _pending[account].version <= version) _cancelPending(account, "superseded");
         uint64 at = uint64(block.timestamp);
         _active[account] = PolicyCommitment(policyHash, version, at, policyURI, schemaURI);

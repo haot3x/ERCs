@@ -502,6 +502,41 @@ contract PolicyEnforcedRegistryTest is Test {
         assertEq(reg.policyOf(account).policyHash, H1, "the account's activate is the way back");
     }
 
+    function test_Z10_v3AccountActivatingTheLastVersionLocksItself() public {
+        RegistryV3 v3 = new RegistryV3();
+        vm.startPrank(account);
+        v3.declare(cosigner, publisher, receipt, DELAY, 1);
+        v3.activate(account, H1, type(uint64).max, "", SCHEMA); // a wrong version from the account
+        vm.expectRevert(RegistryV3.StaleVersion.selector);
+        v3.activate(account, H2, type(uint64).max, "", SCHEMA);
+        vm.stopPrank();
+        assertEq(v3.policyOf(account).policyHash, H1, "v3: nothing replaces it");
+    }
+
+    function test_Z10_accountVersionStepIsCappedToo() public {
+        uint64 step = reg.MAX_VERSION_STEP();
+        vm.prank(account);
+        vm.expectRevert(PolicyEnforcedRegistry.VersionStepTooLarge.selector);
+        reg.activate(account, H1, type(uint64).max, "", SCHEMA);
+        vm.prank(account);
+        vm.expectRevert(PolicyEnforcedRegistry.VersionStepTooLarge.selector);
+        reg.activate(account, H1, step + 1, "", SCHEMA);
+        vm.prank(account);
+        reg.activate(account, H1, step, "", SCHEMA);
+        assertEq(reg.policyOf(account).version, step);
+    }
+
+    function test_Z10_accountReachesWhateverThePublisherQueued() public {
+        uint64 step = reg.MAX_VERSION_STEP();
+        vm.prank(publisher); // the leaked key queues the largest step it can
+        reg.setPending(account, H3, step, _now() + DELAY, "", SCHEMA);
+        vm.prank(account); // within the window: the same version cancels it
+        reg.activate(account, H1, step, "", SCHEMA);
+        (bool exists,) = reg.pendingPolicyOf(account);
+        assertFalse(exists);
+        assertEq(reg.policyOf(account).policyHash, H1);
+    }
+
     function testFuzz_Z10_accountCanAlwaysActivateAboveThePublisher(uint64 v) public {
         v = uint64(bound(v, 1, type(uint64).max));
         uint64 step = reg.MAX_VERSION_STEP();

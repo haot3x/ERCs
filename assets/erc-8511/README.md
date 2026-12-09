@@ -5,7 +5,7 @@ All files are CC0-1.0.
 | File | What it is |
 |---|---|
 | `IPolicyEnforcedAccount.sol` | The interface (ERC-165 id `0xf594edcd`) |
-| `PolicyEnforcedRegistry.sol` | The reference registry: no owner, no upgrade path, holds no funds. v4: v3 plus a cap on how far one publisher change raises the policy version (`MAX_VERSION_STEP`, 2^32). Not deployed yet |
+| `PolicyEnforcedRegistry.sol` | The reference registry: no owner, no upgrade path, holds no funds. v4: v3 plus a cap on how far one change, the publisher's or the account's, raises the policy version (`MAX_VERSION_STEP`, 2^32). Not deployed yet |
 | `v3/` | The registry deployed on Robinhood Chain mainnet (4663) at `0x4d37D0aD95593b2C65A0c2A98D5676D51DF3FDAB` with verified source, through the deterministic deployer `0x4e59b44847b379578588920cA78FbF26c0B4956C` and salt `keccak256("policy-enforced-accounts registry v3")`, where a publisher could queue `type(uint64).max` as the version. Kept for the comparison tests; same interface |
 | `PolicyDecisionReceipt.sol` | Pure helpers to verify a decision receipt on chain (EIP-712 domain version "2") |
 | `PolicyEnforcedRegistry.t.sol`, `PolicyVectors.t.sol` | Foundry tests: interface, events, ERC-165, no cross-account writes, the time rules, the stop hold and the version step (each review point has a test that shows the earlier draft's behavior and the fix), fuzzing, and the test vectors |
